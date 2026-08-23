@@ -1,1 +1,4 @@
 *.swp
+# Auto-fetched test/runtime deps (jq, yq, hub), downloaded into each
+# extension's own .bin/ by its hash-check fallback when not on PATH.
+.bin/

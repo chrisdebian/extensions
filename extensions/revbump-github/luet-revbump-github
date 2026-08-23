@@ -1,0 +1,147 @@
+#!/bin/bash
+#set -e
+# Revbump a single package: bumps its version's synthetic revision
+# suffix (e.g. 1.2.3+1 -> 1.2.3+2) without touching the actual upstream
+# version, then optionally commits/pushes/opens a PR for it.
+#
+# Split out of luet-autobump-github's reverse_bump() (issue #39) so
+# revdep bumps can be run standalone -- e.g. to manually revbump a
+# single spec -- and not just from inside the autobump loop.
+#
+# Usage: luet-revbump-github <category>/<name> [reason-category/reason-name]
+#   <category>/<name>               the package to revbump
+#   [reason-category/reason-name]   optional: the package whose bump
+#                                    triggered this one, used only in
+#                                    the commit message
+
+FAIL_ON_ERROR="${FAIL_ON_ERROR:-false}"
+
+if [[ $FAIL_ON_ERROR == "true" ]]; then
+  set -e
+  set -o pipefail
+fi
+
+TARGET_PACKAGE="$1"
+REASON_PACKAGE="${2:-}"
+
+if [ -z "$TARGET_PACKAGE" ]; then
+    echo "Usage: $(basename "$0") <category>/<name> [reason-category/reason-name]" >&2
+    exit 1
+fi
+
+# Options -- same names/defaults as luet-autobump-github, so behaviour
+# is unchanged when called from there (which exports them) and sane
+# when run standalone.
+AUTO_GIT="${AUTO_GIT:-false}"
+GIT_SIGNOFF=${GIT_SIGNOFF:-false}
+GIT_COMMIT_ARGS=${GIT_COMMIT_ARGS:-}
+REVBUMP_CHAR="${REVBUMP_CHAR:-+}"
+START_GIT_BRANCH="${START_GIT_BRANCH:-$(git rev-parse --abbrev-ref HEAD)}"
+HUB_ARGS="${HUB_ARGS:--b $START_GIT_BRANCH}"
+ROOT_DIR="${ROOT_DIR:-$PWD}"
+TREE_DIR="${TREE_DIR:-$ROOT_DIR/packages}"
+
+if [[ "${AUTO_GIT}" == "true" ]] && [[ "${GIT_SIGNOFF}" == "true" ]]; then
+  GIT_COMMIT_ARGS="-s"
+fi
+
+# reverse_bump() previously relied on the parent autobump loop to have
+# already created and checked out this branch (bump_${PACKAGE_NAME}_
+# ${PACKAGE_CATEGORY}); run standalone, the caller must supply one.
+if [ "${AUTO_GIT}" == "true" ] && [ -z "${BRANCH_NAME}" ]; then
+    echo "AUTO_GIT=true requires BRANCH_NAME to already be set to an" >&2
+    echo "existing, checked-out branch (this script does not create one)." >&2
+    exit 1
+fi
+
+# Fetch dependencies if not available -- same as luet-autobump-github
+PATH=$PATH:$ROOT_DIR/.bin
+
+JQ_RELEASE="${JQ_RELEASE:-1.6}"
+YQ_RELEASE="${YQ_RELEASE:-3.3.4}"
+HUB_RELEASE="${HUB_RELEASE:-2.14.2}"
+
+hash jq 2>/dev/null || {
+    mkdir -p "$ROOT_DIR/.bin/"
+    wget "https://github.com/stedolan/jq/releases/download/jq-${JQ_RELEASE}/jq-linux64" -O "$ROOT_DIR/.bin/jq"
+    chmod +x "$ROOT_DIR/.bin/jq"
+}
+
+hash yq 2>/dev/null || {
+    mkdir -p "$ROOT_DIR/.bin/"
+    wget "https://github.com/mikefarah/yq/releases/download/${YQ_RELEASE}/yq_linux_amd64" -O "$ROOT_DIR/.bin/yq"
+    chmod +x "$ROOT_DIR/.bin/yq"
+}
+
+hash hub 2>/dev/null || {
+    mkdir -p "$ROOT_DIR/.bin/"
+    wget "https://github.com/github/hub/releases/download/v${HUB_RELEASE}/hub-linux-amd64-${HUB_RELEASE}.tgz" -O "$ROOT_DIR/.bin/hub"
+    chmod +x "$ROOT_DIR/.bin/hub"
+}
+
+funnyQuote() {
+    messageQuote=(
+    "$(curl -s -L https://raw.githubusercontent.com/EugeneKay/git-jokes/lulz/Jokes.txt | shuf -n 1)"
+    "$(curl -s -L https://raw.githubusercontent.com/shrutikapoor08/devjoke/master/jsonParser/Jokes.json | jq -rc '.[]' | shuf -n1)"
+    )
+
+     echo "${messageQuote[$RANDOM % ${#messageQuote[@]} ]}"
+}
+
+# Standalone by design (issue #39's own motivation: "ease out manual
+# revbumps"), so this recomputes the package list itself rather than
+# requiring the caller to have one already -- a small repeated cost
+# when called in a loop from luet-autobump-github, but keeps this
+# extension genuinely runnable on its own for a single package.
+PKG_LIST=$(luet tree pkglist --tree "$TREE_DIR" -o json)
+
+IFS=/ read -r -a package <<< "$TARGET_PACKAGE"
+path=$(echo "$PKG_LIST" | jq -r ".packages[] | select(.name==\"${package[1]}\" and .category==\"${package[0]}\").path")
+
+if [ -z "$path" ]; then
+    echo "Package $TARGET_PACKAGE not found under $TREE_DIR" >&2
+    exit 1
+fi
+
+echo "Revbump for $TARGET_PACKAGE"
+
+if [ "${AUTO_GIT}" == "true" ]; then
+    git checkout "$BRANCH_NAME" # Return to bump branch
+fi
+
+REVDEPYQ_ARGS=
+deffile=$path/definition.yaml
+if [ -e "$path/collection.yaml" ]; then
+    index=$(yq r "$path/collection.yaml" -j | jq ".packages | map(.name==\"${package[1]}\" and .category==\"${package[0]}\") | index(true)")
+    REVDEPYQ_ARGS="packages[$index]."
+    deffile="$path/collection.yaml"
+fi
+
+ver=$(yq r "$deffile" "${REVDEPYQ_ARGS}version")
+revver=1
+
+if echo "$ver" | grep -q "\\${REVBUMP_CHAR}.*\\${REVBUMP_CHAR}" || echo "$ver" | grep -q "\\${REVBUMP_CHAR}" ; then
+    l_ver=${ver%"${REVBUMP_CHAR}"*}
+    revver=${ver/$l_ver${REVBUMP_CHAR}/}
+    revver=$((revver+1))
+fi
+ver=${ver%"${REVBUMP_CHAR}"*}
+ver="${ver}${REVBUMP_CHAR}${revver}"
+
+yq w -i "$deffile" "${REVDEPYQ_ARGS}version" "$ver"
+
+echo "$TARGET_PACKAGE: $path -> version $ver"
+
+if [ "${AUTO_GIT}" == "true" ]; then
+    git add "$path/"
+
+    commit_msg="reverse dep: bump $TARGET_PACKAGE"
+    [ -n "$REASON_PACKAGE" ] && commit_msg="$commit_msg for $REASON_PACKAGE"
+    git commit $GIT_COMMIT_ARGS -m "$commit_msg"
+    git push -f -v origin "$BRANCH_NAME"
+
+    # Branch is ready now to open PR
+    hub pull-request $HUB_ARGS -m "$(git log -1 --pretty=%B)" -m "$(funnyQuote)"
+
+    git checkout "$START_GIT_BRANCH" # Return to original branch
+fi

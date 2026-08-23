@@ -1,0 +1,7 @@
+packages:
+  - name: "colA"
+    category: "test"
+    version: 0.5.0+1
+  - name: "colB"
+    category: "test"
+    version: "0.9.9+3"
