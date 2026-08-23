@@ -91,16 +91,23 @@ PKG_LIST=$(luet tree pkglist --tree $TREE_DIR -o json)
 # function in the same shell.
 reverse_bump() {
     local i="$1"
+    # extensions/autobump-github and extensions/revbump-github are always
+    # siblings on disk, but ROOT_DIR is NOT reliably the repo root -- it
+    # defaults to $PWD, and this script's own Makefile test target (and
+    # the top-level `make test` orchestration, which cd's into each
+    # extension's own directory) invokes it without ROOT_DIR set, so PWD
+    # is extensions/autobump-github itself. Resolve the sibling path from
+    # this script's own location instead, which is caller-independent.
+    local revbump_ext
+    revbump_ext="$(cd "$(dirname "${BASH_SOURCE[0]}")/../revbump-github" && pwd)/luet-revbump-github"
     # Each var below is re-assigned to its own already-set value (not
     # changed), purely so the child process sees it regardless of
-    # whether the caller's copy was exported; $ROOT_DIR in the command
-    # path resolves against the parent shell's own (identical) value
-    # either way.
+    # whether the caller's copy was exported.
     # shellcheck disable=SC2097,SC2098
     AUTO_GIT="$AUTO_GIT" GIT_SIGNOFF="$GIT_SIGNOFF" GIT_COMMIT_ARGS="$GIT_COMMIT_ARGS" \
         REVBUMP_CHAR="$REVBUMP_CHAR" HUB_ARGS="$HUB_ARGS" ROOT_DIR="$ROOT_DIR" \
         TREE_DIR="$TREE_DIR" BRANCH_NAME="$BRANCH_NAME" START_GIT_BRANCH="$START_GIT_BRANCH" \
-        "$ROOT_DIR/extensions/revbump-github/luet-revbump-github" \
+        "$revbump_ext" \
         "$i" "$PACKAGE_CATEGORY/$PACKAGE_NAME"
 }
 

@@ -1,0 +1,9 @@
+name: "provider"
+category: "revdep"
+version: 1.0.0
+labels:
+  autobump.strategy: "custom"
+  autobump.hook: |
+    echo "2.0.0"
+  autobump.version_hook: |
+    echo "2.0.0"
